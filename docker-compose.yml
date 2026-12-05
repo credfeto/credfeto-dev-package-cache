@@ -97,7 +97,7 @@ services:
       - Proxy__JsonMaxAgeSeconds=30
       - Proxy__Filtering__MaxVersions=10
       - Proxy__Filtering__IncludePreRelease=False
-      - Proxy__Filtering__MinAge="0.02:00:00"
+      - Proxy__Filtering__MinAge=0.02:00:00
       
     ports:
       - "8081:8081/tcp"
