@@ -95,7 +95,7 @@ services:
       - Proxy__Metadata=/data/json
       - Proxy__Packages=/data/packages
       - Proxy__JsonMaxAgeSeconds=30
-      - Proxy__Filtering__MaxVersions=10
+      - Proxy__Filtering__MaxVersions=100
       - Proxy__Filtering__IncludePreRelease=False
       - Proxy__Filtering__MinAge=0.02:00:00
       
@@ -134,6 +134,9 @@ services:
       - Proxy__Metadata=/data/json
       - Proxy__Packages=/data/packages
       - Proxy__JsonMaxAgeSeconds=600
+      - Proxy__Filtering__MaxVersions=100
+      - Proxy__Filtering__IncludePreRelease=False
+      - Proxy__Filtering__MinAge=0.00:00:00
     ports:
       - "8082:8081/tcp"
       - "8082:8081/udp"
@@ -169,6 +172,9 @@ services:
       - Proxy__Metadata=/data/json
       - Proxy__Packages=/data/packages
       - Proxy__JsonMaxAgeSeconds=600
+      - Proxy__Filtering__MaxVersions=100
+      - Proxy__Filtering__IncludePreRelease=True
+      - Proxy__Filtering__MinAge=0.00:00:00
     ports:
       - "8083:8081/tcp"
       - "8083:8081/udp"
