@@ -40,8 +40,6 @@ services:
       - ALL
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-#    networks:
-#      backend:
 
   devpkg-proxy:
     image: ghcr.io/credfeto/cache-proxy:latest
@@ -57,11 +55,6 @@ services:
       - ALL
     tmpfs:
       - /tmp
-#    environment:
-#      - Proxy__UpstreamUrls__0=https://api.nuget.org
-#      - Proxy__PublicUrl=https://api.nuget.local:5555
-#      - Proxy__Packages=/data
-#      - Proxy__JsonMaxAgeSeconds=30
     ports:
       - "8085:8081/tcp"
     volumes:
@@ -98,7 +91,8 @@ services:
       - Proxy__Filtering__MaxVersions=100
       - Proxy__Filtering__IncludePreRelease=False
       - Proxy__Filtering__MinAge=0.02:00:00
-      
+      - Proxy__Filtering__MinAgeExempt__0"=Credfeto.*      
+      - Proxy__Filtering__MinAgeExempt__1"=FunFair.*      
     ports:
       - "8081:8081/tcp"
       - "8081:8081/udp"
