@@ -91,8 +91,8 @@ services:
       - Proxy__Filtering__MaxVersions=100
       - Proxy__Filtering__IncludePreRelease=False
       - Proxy__Filtering__MinAge=0.02:00:00
-      - Proxy__Filtering__MinAgeExempt__0"=Credfeto.*      
-      - Proxy__Filtering__MinAgeExempt__1"=FunFair.*      
+      - Proxy__Filtering__MinAgeExempt__0=Credfeto.*      
+      - Proxy__Filtering__MinAgeExempt__1=FunFair.*      
     ports:
       - "8081:8081/tcp"
       - "8081:8081/udp"
