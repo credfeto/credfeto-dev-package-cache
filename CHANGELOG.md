@@ -24,6 +24,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Increased nginx proxy timeouts to 99s on the NuGet/npm cache vhosts, fixing cold-cache 504 errors
 - Trimmed trailing whitespace in committed local-dev TLS cert comments so pre-commit passes
 - update script failing every run with 'Could not set npm conf permissions' (chmod without sudo)
+- certs/generate exports pfx with AES-256-CBC and a SHA-256 MAC, not legacy RC2; pfx re-exported
 ### Changed
 - Moved sample nuget.config to client-config/nuget.config
 - Disabled nginx proxy caching as upstream services handle their own caching
