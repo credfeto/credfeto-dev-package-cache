@@ -32,6 +32,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Image pruning during update now keeps the latest and highest version tag of each image
 - Added watchtower image cleanup and a WATCHTOWER_SCHEDULE cron (replacing WATCHTOWER_POLL_INTERVAL)
 - Pinned GitHub Actions uses: references to commit SHAs and enabled Dependabot github-actions updates
+- Update egress ranges workflow to use the shared commit action instead of git-auto-commit-action
 ### Deprecated
 ### Removed
 - devpkg-dozzle log viewer, redundant with VictoriaLogs; `./update` removes it, `firewall` closes 8080
