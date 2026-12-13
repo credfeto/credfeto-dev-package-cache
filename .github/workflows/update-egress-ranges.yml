@@ -79,12 +79,11 @@ jobs:
           git diff --stat -- "${DIR}"
 
       - name: "Commit changes to main"
-        uses: stefanzweifel/git-auto-commit-action@4dc6a2eaa28d93d9006234eba20f1ae71db6dced # v7.3.0
+        uses: ./.github/actions/commit
         with:
-          commit_message: "[Actions] Updated the dev package cache egress ranges (GitHub, Cloudflare, AWS S3)"
+          commit-message: "[Actions] Updated the dev package cache egress ranges (GitHub, Cloudflare, AWS S3)"
           branch: "main"
-          file_pattern: "egress/github-egress-ranges egress/cloudflare-egress-ranges egress/aws-s3-egress-ranges"
-          commit_user_name: "fun-version[bot]"
-          commit_user_email: "credfeto@users.noreply.github.com"
-          commit_author: "fun-version[bot] <credfeto@users.noreply.github.com>"
-          skip_dirty_check: false
+          file-pattern: "egress/github-egress-ranges egress/cloudflare-egress-ranges egress/aws-s3-egress-ranges"
+          user-name: "fun-version[bot]"
+          user-email: "credfeto@users.noreply.github.com"
+          skip-dirty-check: "false"
