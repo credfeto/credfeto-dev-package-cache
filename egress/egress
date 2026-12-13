@@ -53,9 +53,16 @@ RANGES_DIR = "/usr/local/share/credfeto-dev-package-cache"
 # The reverse proxies (Traefik): the Docker Hub mirror (docker-cache), the
 # pacman cache (pacman.markridgwell.com), the key server sshd looks keys up
 # on, and metrics shipping (telegraf to monitoring.markridgwell.com).
-PROXIES = ["192.168.140.250", "192.168.140.251", "2a02:8010:61d5:140::250", "2a02:8010:61d5:140::251"]
+PROXIES = [
+    "192.168.140.250",
+    "192.168.140.251",
+    "2a02:8010:61d5:140::250",
+    "2a02:8010:61d5:140::251",
+]
 # The fleet's DNS servers.
-DNS = [f"192.168.42.10{n}" for n in range(1, 7)] + [f"2a02:8010:61d5:42::10{n}" for n in range(1, 7)]
+DNS = [f"192.168.42.10{n}" for n in range(1, 7)] + [
+    f"2a02:8010:61d5:42::10{n}" for n in range(1, 7)
+]
 # Central logging on monitoring.lan: journald uploads to VictoriaLogs (tcp
 # 9428) and syslog (514).
 LOGS = ["192.168.160.134"]
@@ -104,10 +111,29 @@ DOCKER_HUB = ["dhreg", "dhauth", "dhcdn", "dhcf"]
 # housekeeping, and the Docker daemon, which pulls the images itself
 # (`docker compose pull` in ../update; the registry mirror only covers Docker
 # Hub, and the daemon still talks to Hub for tokens and manifests).
-HOST_HTTPS_SETS = ["github", "ghnet", "cfnet", "chaotic", "pkgstats", "archwkd", "ghcr", "ghcrpkg"] + DOCKER_HUB
+HOST_HTTPS_SETS = [
+    "github",
+    "ghnet",
+    "cfnet",
+    "chaotic",
+    "pkgstats",
+    "archwkd",
+    "ghcr",
+    "ghcrpkg",
+] + DOCKER_HUB
 # The containers: the package upstreams, and Watchtower checking ghcr.io and
 # Docker Hub for new images.
-CONTAINER_HTTPS_SETS = ["nuget", "dotnet", "npm", "s3net", "cfnet", "github", "ghnet", "ghcr", "ghcrpkg"] + DOCKER_HUB
+CONTAINER_HTTPS_SETS = [
+    "nuget",
+    "dotnet",
+    "npm",
+    "s3net",
+    "cfnet",
+    "github",
+    "ghnet",
+    "ghcr",
+    "ghcrpkg",
+] + DOCKER_HUB
 
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
@@ -129,9 +155,16 @@ def split(nets):
     IPv4 network, each collapsed so overlapping entries cannot make nft reject
     the set."""
     v4 = [n for n in nets if n.version == 4]
-    v6 = [n for n in nets if n.version == 6 and n not in NAT64 and not n.subnet_of(NAT64)]
+    v6 = [
+        n
+        for n in nets
+        if n.version == 6 and n not in NAT64 and not n.subnet_of(NAT64)
+    ]
     v6 += [nat64(n) for n in v4]
-    return list(ipaddress.collapse_addresses(v4)), list(ipaddress.collapse_addresses(v6))
+    return (
+        list(ipaddress.collapse_addresses(v4)),
+        list(ipaddress.collapse_addresses(v6)),
+    )
 
 
 def resolve(name):
@@ -183,7 +216,10 @@ def gather_sets():
             for a in resolve(name):
                 seen[a] = now
         except OSError as e:
-            log(f"{name} did not resolve ({e}); keeping the {len(seen)} address(es) seen in the last {KEEP_DAYS} days")
+            log(
+                f"{name} did not resolve ({e}); keeping the {len(seen)}"
+                f" address(es) seen in the last {KEEP_DAYS} days"
+            )
         resolved[slug] = seen
         # Resolver-supplied 64:ff9b:: answers are dropped by split() and
         # recomputed from the IPv4 answers, so DNS64 state cannot make the
@@ -209,10 +245,19 @@ def gather_sets():
 def default_gateways():
     gws = []
     for fam in ("-4", "-6"):
-        out = subprocess.run(["ip", fam, "route", "show", "default"], capture_output=True, text=True).stdout
+        out = subprocess.run(
+            ["ip", fam, "route", "show", "default"],
+            capture_output=True,
+            text=True,
+        ).stdout
         for line in out.splitlines():
             words = line.split()
-            if len(words) > 2 and words[0] == "default" and words[1] == "via" and not words[2].startswith("fe80:"):
+            if (
+                len(words) > 2
+                and words[0] == "default"
+                and words[1] == "via"
+                and not words[2].startswith("fe80:")
+            ):
                 gws.append(words[2])
     if not gws:
         log("no default gateway; NTP to the router is not allowed")
@@ -226,7 +271,9 @@ def addr_rules(addrs, match):
     for fam, kw in ((4, "ip"), (6, "ip6")):
         fam_nets = [str(n) for n in nets if n.version == fam]
         if fam_nets:
-            rules.append(f"{kw} daddr {{ {', '.join(fam_nets)} }} {match} accept")
+            rules.append(
+                f"{kw} daddr {{ {', '.join(fam_nets)} }} {match} accept"
+            )
     return rules
 
 
@@ -251,22 +298,33 @@ def chain(name, hook, pre, allows, log_prefix, enforce):
         "\t\tct state invalid drop" if enforce else "",
     ]
     lines += [f"\t\t{r}" for r in pre + allows]
-    lines.append(f'\t\tlimit rate 30/minute log prefix "{log_prefix}: " level info')
+    lines.append(
+        f'\t\tlimit rate 30/minute log prefix "{log_prefix}: " level info'
+    )
     if enforce:
         lines.append("\t\tdrop")
     lines.append("\t}")
-    return [l for l in lines if l]
+    return [line for line in lines if line]
 
 
 def render(sets, enforce):
-    out = [f"table inet {TABLE}", f"delete table inet {TABLE}", f"table inet {TABLE} {{"]
+    out = [
+        f"table inet {TABLE}",
+        f"delete table inet {TABLE}",
+        f"table inet {TABLE} {{",
+    ]
     for slug, (v4, v6) in sorted(sets.items()):
-        for suffix, kind, nets in (("v4", "ipv4_addr", v4), ("v6", "ipv6_addr", v6)):
+        for suffix, kind, nets in (
+            ("v4", "ipv4_addr", v4),
+            ("v6", "ipv6_addr", v6),
+        ):
             if not nets:
                 continue
             out.append(f"\tset {slug}_{suffix} {{")
             out.append(f"\t\ttype {kind}; flags interval;")
-            out.append(f"\t\telements = {{ {', '.join(str(n) for n in nets)} }}")
+            out.append(
+                f"\t\telements = {{ {', '.join(str(n) for n in nets)} }}"
+            )
             out.append("\t}")
 
     dns = "meta l4proto { tcp, udp } th dport 53"
@@ -289,7 +347,14 @@ def render(sets, enforce):
     host_allows += addr_rules(LOGS, "tcp dport 9428")
     host_allows += addr_rules(LOGS, "meta l4proto { tcp, udp } th dport 514")
     host_allows += set_rules(HOST_HTTPS_SETS, sets, "tcp dport 443")
-    out += chain("host_out", "output", ['oifname "lo" accept'], host_allows, f"{PREFIX}-unmatched", enforce)
+    out += chain(
+        "host_out",
+        "output",
+        ['oifname "lo" accept'],
+        host_allows,
+        f"{PREFIX}-unmatched",
+        enforce,
+    )
 
     # Only traffic from the Docker bridges to somewhere else; everything else
     # in the forward hook (inbound to the published ports, container to
@@ -303,7 +368,14 @@ def render(sets, enforce):
     # The Docker Hub mirror (Watchtower reads the daemon's registry-mirrors).
     container_allows += addr_rules(PROXIES, "tcp dport 443")
     container_allows += set_rules(CONTAINER_HTTPS_SETS, sets, "tcp dport 443")
-    out += chain("docker_fwd", "forward", docker_pre, container_allows, f"{PREFIX}-docker-unmatched", enforce)
+    out += chain(
+        "docker_fwd",
+        "forward",
+        docker_pre,
+        container_allows,
+        f"{PREFIX}-docker-unmatched",
+        enforce,
+    )
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -316,7 +388,10 @@ def loaded():
         return None
     # The table can be gone even though the file is current (after a reboot,
     # or someone flushing the ruleset).
-    if subprocess.run(["nft", "list", "table", "inet", TABLE], capture_output=True).returncode != 0:
+    listed = subprocess.run(
+        ["nft", "list", "table", "inet", TABLE], capture_output=True
+    )
+    if listed.returncode != 0:
         return None
     return text
 
@@ -342,16 +417,25 @@ def main():
         f.write(text)
     # Check first, so a bad ruleset never touches the loaded one; the load
     # itself is one transaction as well.
-    check = subprocess.run(["nft", "-c", "-f", path], capture_output=True, text=True)
+    check = subprocess.run(
+        ["nft", "-c", "-f", path], capture_output=True, text=True
+    )
     if check.returncode != 0:
         os.unlink(path)
-        sys.exit(f"egress: ruleset rejected, previous one left in place:\n{check.stderr}")
+        sys.exit(
+            "egress: ruleset rejected, previous one left in place:\n"
+            f"{check.stderr}"
+        )
     load = subprocess.run(["nft", "-f", path], capture_output=True, text=True)
     if load.returncode != 0:
         os.unlink(path)
-        sys.exit(f"egress: load failed, previous ruleset left in place:\n{load.stderr}")
+        sys.exit(
+            "egress: load failed, previous ruleset left in place:\n"
+            f"{load.stderr}"
+        )
     os.replace(path, LOADED_FILE)
-    log(f"loaded table inet {TABLE} ({'enforcing' if enforce else 'observation mode'})")
+    mode = "enforcing" if enforce else "observation mode"
+    log(f"loaded table inet {TABLE} ({mode})")
 
 
 if __name__ == "__main__":
