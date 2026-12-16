@@ -1,5 +1,5 @@
 [Unit]
-Description=Re-apply the dev package cache's egress firewall when the repo changed
+Description=Re-apply the dev package cache's egress and ingress firewalls when the repo changed
 Wants=network-online.target
 After=network-online.target
 
