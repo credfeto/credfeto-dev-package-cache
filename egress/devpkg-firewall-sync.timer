@@ -1,5 +1,5 @@
 [Unit]
-Description=Periodically re-apply the dev package cache's egress firewall from the repo
+Description=Periodically re-apply the dev package cache's egress and ingress firewalls from the repo
 
 [Timer]
 OnBootSec=5min

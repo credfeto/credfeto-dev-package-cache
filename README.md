@@ -40,7 +40,19 @@ By default it only observes: anything not on the allow-list still flows and is l
 sudo journalctl -k --since -1d | grep -E 'devpkg-egress(-docker)?-unmatched'
 ```
 
-then set `DEVPKG_FIREWALL_ENFORCE=true` in `.env` and run `sudo egress/configure` to drop it. Ingress to the published ports is still handled by `firewall`.
+then set `DEVPKG_FIREWALL_ENFORCE=true` in `.env` and run `sudo egress/configure` to drop it.
+
+## Ingress firewall
+
+firewalld cannot filter Docker-published ports (Docker DNATs them, and firewalld accepts DNATed forwarded traffic before its zones and policies run), so the rich rules `firewall` adds never see that traffic. `egress/configure` therefore also runs `ingress/configure`, which loads an nftables table of its own, `inet dpc_ingress`, through `devpkg-ingress-firewall.service` (ordered before `docker.service`, so a reboot never leaves the ports unfiltered). It only looks at new connections to the published ports (TCP 5554, 5555, 8081-8085; UDP 5555, 8081-8083) arriving from outside the Docker bridges, and accepts them from the two reverse proxies, `192.168.140.250`/`.251` and `2a02:8010:61d5:140::250`/`::251`. Clients reach the caches through `*.markridgwell.com`, so nothing else needs a rule. Loopback, the host's own connections and container-to-container traffic never pass through the table.
+
+Anything else is logged (30 a minute) with the prefix `dpc-ingress-unmatched:`. Review it with:
+
+```bash
+sudo journalctl -k --since -1d | grep dpc-ingress-unmatched
+```
+
+`DEVPKG_FIREWALL_ENFORCE` is the one knob for both tables. **If it is already `true` for egress, the ingress table drops unmatched connections from the moment it is first loaded**, so check the log and a package restore through the proxies straight after deploying it. Inspect the live table with `sudo nft list table inet dpc_ingress`. `devpkg-firewall-sync.timer` re-applies it when `ingress/` changes.
 
 ## Setting up NPM
 

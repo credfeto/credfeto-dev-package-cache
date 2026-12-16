@@ -19,8 +19,10 @@
 # and "devpkg-egress-docker-unmatched: ". The same rules serve both modes: run
 # in observation mode, check the log for anything legitimate, then enforce.
 #
-# Ingress is not handled here: ../firewall keeps managing the firewalld rules
-# for the published ports.
+# Ingress to the published ports is ../ingress/configure (inet dpc_ingress,
+# reverse proxies only), run from here so that ../install and the sync timer
+# apply both tables. The same knob enforces both. ../firewall still adds the
+# old firewalld rules for the published ports; Docker's DNAT bypasses them.
 
 set -eu
 
@@ -94,8 +96,11 @@ systemctl daemon-reload
 systemctl enable devpkg-firewall-sync.timer > /dev/null 2>&1
 systemctl restart devpkg-firewall-sync.timer
 
+# --- Ingress: the published ports, from the reverse proxies only.
+"${SCRIPT_DIR}/../ingress/configure" || die "Could not configure the ingress firewall"
+
 # Record the commit whose firewall config is now live; egress/sync compares
 # against it.
 git -C "${SCRIPT_DIR}" rev-parse HEAD > "${STATE_DIR}/firewall-applied-head"
 
-success "Egress firewall configured (enforce ${ENFORCE})."
+success "Egress and ingress firewalls configured (enforce ${ENFORCE})."

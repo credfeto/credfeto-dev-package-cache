@@ -1,0 +1,80 @@
+#!/bin/sh
+
+# Locks the dev package cache's published ports down so that only the reverse
+# proxies can reach them. Called by ../egress/configure (so by ../install and
+# by devpkg-firewall-sync.timer whenever egress/ or ingress/ changes), as root.
+#
+# An nftables table of its own, dpc_ingress (ingress.nft.template, loaded by
+# devpkg-ingress-firewall.service before Docker starts). firewalld cannot
+# filter it: Docker DNATs published ports itself, and firewalld accepts all
+# DNATed forwarded traffic ("ct status dnat accept") before its policies run,
+# so the rich rules ../firewall adds never see it. The table matches the
+# ORIGINAL destination port (the published one), not the container port.
+#
+# DEVPKG_FIREWALL_ENFORCE=true in .env drops what the table does not allow.
+# It is the same knob as the egress table: a host that already enforces
+# egress enforces ingress from the first run. Otherwise (the default)
+# unmatched traffic still flows and is only logged with the prefix
+# "dpc-ingress-unmatched: ".
+
+set -eu
+
+die() {
+    printf '\n\033[31m✗\033[0m %s\n' "$*" >&2
+    exit 1
+}
+
+info() {
+    printf '\n\033[32m→\033[0m %s\n' "$*"
+}
+
+success() {
+    printf '\n\033[32m✓\033[0m %s\n' "$*"
+}
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+command -v nft > /dev/null 2>&1 || die "nft not found"
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/../.env"
+CONFIG_DIR="/etc/credfeto-dev-package-cache"
+
+env_value() {
+    [ -f "${ENV_FILE}" ] || return 0
+    grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/^"\(.*\)"$/\1/'
+}
+
+ENFORCE="false"
+INGRESS_ACTION="# observation mode: log only"
+if [ "$(env_value DEVPKG_FIREWALL_ENFORCE)" = "true" ]; then
+    ENFORCE="true"
+    INGRESS_ACTION="drop"
+fi
+
+# The reverse proxies (Traefik): the only callers of the published ports.
+PROXIES_V4="192.168.140.250 192.168.140.251"
+PROXIES_V6="2a02:8010:61d5:140::250 2a02:8010:61d5:140::251"
+
+nft_list() {
+    printf '%s' "$*" | sed 's/ /, /g'
+}
+
+info "Configuring the ingress firewall (enforce ${ENFORCE})..."
+
+install -d -m 755 "${CONFIG_DIR}"
+# The address lists are deliberately unquoted: nft_list joins its arguments.
+# shellcheck disable=SC2086
+sed -e "s|@INGRESS_ACTION@|${INGRESS_ACTION}|" \
+    -e "s|@PROXIES4@|$(nft_list ${PROXIES_V4})|" \
+    -e "s|@PROXIES6@|$(nft_list ${PROXIES_V6})|" \
+    "${SCRIPT_DIR}/ingress.nft.template" > "${CONFIG_DIR}/ingress.nft.new"
+nft -c -f "${CONFIG_DIR}/ingress.nft.new" || die "ingress.nft does not parse"
+mv "${CONFIG_DIR}/ingress.nft.new" "${CONFIG_DIR}/ingress.nft"
+install -m 644 "${SCRIPT_DIR}/devpkg-ingress-firewall.service" /etc/systemd/system/devpkg-ingress-firewall.service
+
+systemctl daemon-reload
+systemctl enable devpkg-ingress-firewall.service > /dev/null 2>&1
+# restart re-loads the table atomically (the file deletes and recreates it).
+systemctl restart devpkg-ingress-firewall.service || die "Failed to load the ingress firewall"
+
+success "Ingress firewall configured (enforce ${ENFORCE})."

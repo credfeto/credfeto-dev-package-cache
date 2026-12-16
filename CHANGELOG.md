@@ -11,6 +11,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ## [Unreleased]
 ### Security
 - Host egress firewall (`egress/configure`, `inet dpc_egress`) in observation mode until enforced
+- Ingress nftables table (`inet dpc_ingress`) so only the reverse proxies reach the published ports
 - Hardened containers in docker-compose.yml with read-only root filesystems plus tmpfs scratch mounts
 - Hardened containers by dropping all capabilities and setting no-new-privileges, except devpkg-nginx
 - Switched devpkg-nginx to nginxinc/nginx-unprivileged and re-applied cap_drop / no-new-privileges

@@ -55,10 +55,11 @@ sudo systemctl start credfeto-package-cache-prune.timer || die "Could not start 
 
 "$BASEDIR/update"
 
-# Egress firewall (observation mode, log only, unless DEVPKG_FIREWALL_ENFORCE=true
-# in .env). Run here and not from update: update runs every 5 minutes, and
-# devpkg-firewall-sync.timer re-applies it when egress/ changes.
-info "Configuring the egress firewall"
-sudo "$BASEDIR/egress/configure" || die "Could not configure the egress firewall"
+# Egress and ingress firewalls (observation mode, log only, unless
+# DEVPKG_FIREWALL_ENFORCE=true in .env). egress/configure also runs
+# ingress/configure. Run here and not from update: update runs every 5 minutes,
+# and devpkg-firewall-sync.timer re-applies both when egress/ or ingress/ changes.
+info "Configuring the egress and ingress firewalls"
+sudo "$BASEDIR/egress/configure" || die "Could not configure the firewalls"
 
 success "Done"
