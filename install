@@ -35,7 +35,7 @@ if [ "$ID" = "arch" ]; then
 elif [ "$ID" = "ubuntu" ]; then
   "$BASEDIR/trust-certs.ubuntu"
 else
-  info "Unsupported OS — you need to trust the local certs manually"
+  info "Unsupported OS, you need to trust the local certs manually"
 fi
 
 info "systemd reload"

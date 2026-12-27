@@ -18,6 +18,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Pinned an explicit 1777 mode on devpkg-nginx's tmpfs mounts so they are writable on all hosts
 ### Added
 ### Fixed
+- Egress refresh asks every fleet DNS server so rotating Akamai NuGet addresses are allowed (#82)
 - FunFair NuGet proxies also rewrite the legacy dash-style S3 endpoint so clients stay on the cache
 - install runs the update and prune services as the checkout owner, fixing 200/CHDIR under /root
 - Fixed OpenSSL 3.x PKCS12 passphrase compatibility with -legacy in certs/generate; regenerated certs
@@ -27,6 +28,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - update script failing every run with 'Could not set npm conf permissions' (chmod without sudo)
 - certs/generate exports pfx with AES-256-CBC and a SHA-256 MAC, not legacy RC2; pfx re-exported
 ### Changed
+- Cache image pins its apk packages to minor versions (hadolint DL3018)
 - Moved sample nuget.config to client-config/nuget.config
 - Disabled nginx proxy caching as upstream services handle their own caching
 - update script no longer prunes the docker builder or system cache on buildagent-* hosts
