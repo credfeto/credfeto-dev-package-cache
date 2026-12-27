@@ -18,6 +18,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Pinned an explicit 1777 mode on devpkg-nginx's tmpfs mounts so they are writable on all hosts
 ### Added
 ### Fixed
+- Egress refresh asks every fleet DNS server so rotating Akamai NuGet addresses are allowed (#82)
 - FunFair NuGet proxies also rewrite the legacy dash-style S3 endpoint so clients stay on the cache
 - install runs the update and prune services as the checkout owner, fixing 200/CHDIR under /root
 - Fixed OpenSSL 3.x PKCS12 passphrase compatibility with -legacy in certs/generate; regenerated certs

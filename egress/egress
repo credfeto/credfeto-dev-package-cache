@@ -20,7 +20,12 @@ egress/configure (which ../install runs) and from egress/sync. Each run:
   * resolves the CDN-fronted names and adds the answers to the addresses
     seen for that name in the last KEEP_DAYS days (Akamai and Docker Hub hand
     out a different handful of a large pool on every lookup, so the latest
-    answer alone misses the address a client was given),
+    answer alone misses the address a client was given). Each name is asked
+    of every fleet DNS server (DNS) directly as well as through the host's
+    resolver: the servers do not agree (for api.nuget.org some answer from
+    one Akamai pool and some from another), and a container's lookup goes
+    through Docker's DNS to whichever server it picks, not necessarily the
+    one systemd-resolved is using (issue 82),
   * reads the published GitHub, Cloudflare and AWS S3 eu-west-1 ranges,
   * renders the table and loads it only if it differs from what is loaded.
 
@@ -34,11 +39,14 @@ import fcntl
 import ipaddress
 import json
 import os
+import random
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 TABLE = "dpc_egress"
 PREFIX = "devpkg-egress"
@@ -47,6 +55,10 @@ ENFORCE_FILE = os.path.join(STATE_DIR, "egress-enforce")
 CACHE_FILE = os.path.join(STATE_DIR, "egress-resolved.json")
 # How long a resolved address stays allowed after it was last seen.
 KEEP_DAYS = 7
+# Seconds to wait for each fleet DNS server's answer, and how many queries
+# run at once, so a dead server cannot hold up a refresh.
+DNS_TIMEOUT = 2
+DNS_WORKERS = 32
 LOADED_FILE = os.path.join(STATE_DIR, "egress.nft")
 RANGES_DIR = "/usr/local/share/credfeto-dev-package-cache"
 
@@ -74,8 +86,14 @@ FASTLY = ["185.199.108.0/22", "2606:50c0::/32"]
 # step with Proxy__UpstreamUrls in ../docker-compose.yml, the uplinks in
 # ../npm/conf/config.yaml and the Targets in ../cache.appsettings.json.
 DOMAINS = {
-    # devpkg-nuget (Akamai).
+    # devpkg-nuget (Akamai): the service index, registration, flat container
+    # (package downloads), catalog and vulnerability resources all live on
+    # api.nuget.org, and the proxy follows no redirects off it.
     "nuget": "api.nuget.org",
+    # devpkg-nuget's search and autocomplete (Azure). The proxy has this
+    # upstream built in (ApiNugetOrgJsonIndexTransformer in nuget-proxy); it
+    # is not in docker-compose.yml.
+    "nugetsearch": "azuresearch-ussc.nuget.org",
     # devpkg-proxy: the .NET SDK and runtime downloads (Akamai).
     "dotnet": "builds.dotnet.microsoft.com",
     # devpkg-npm (Cloudflare; cfnet covers it as well).
@@ -125,6 +143,7 @@ HOST_HTTPS_SETS = [
 # Docker Hub for new images.
 CONTAINER_HTTPS_SETS = [
     "nuget",
+    "nugetsearch",
     "dotnet",
     "npm",
     "s3net",
@@ -172,6 +191,95 @@ def resolve(name):
     return sorted({info[4][0] for info in infos})
 
 
+def dns_name(msg, offset):
+    """Skips the (possibly compressed) name at offset; the offset after it."""
+    while True:
+        length = msg[offset]
+        if length & 0xC0 == 0xC0:
+            return offset + 2
+        if length == 0:
+            return offset + 1
+        offset += length + 1
+
+
+def dns_query(server, name, qtype):
+    """The A (qtype 1) or AAAA (28) addresses one DNS server gives for name,
+    following CNAMEs as the server does (they come in the same answer)."""
+    qid = random.randrange(65536)
+    question = b"".join(
+        bytes([len(label)]) + label.encode("ascii")
+        for label in name.split(".")
+    )
+    request = (
+        struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+        + question
+        + b"\0"
+        + struct.pack(">HH", qtype, 1)
+    )
+    family = socket.AF_INET6 if ":" in server else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as s:
+        s.settimeout(DNS_TIMEOUT)
+        s.connect((server, 53))
+        s.send(request)
+        while True:
+            msg = s.recv(4096)
+            if len(msg) >= 12 and struct.unpack(">H", msg[:2])[0] == qid:
+                break
+    flags, qdcount, ancount = struct.unpack(">HHH", msg[2:8])
+    if flags & 0x000F:
+        return []
+    offset = 12
+    for _ in range(qdcount):
+        offset = dns_name(msg, offset) + 4
+    addrs = []
+    for _ in range(ancount):
+        offset = dns_name(msg, offset)
+        rtype, _, _, rdlength = struct.unpack_from(">HHIH", msg, offset)
+        start = offset + 10
+        offset = start + rdlength
+        rdata = msg[start:offset]
+        if rtype == qtype == 1 and len(rdata) == 4:
+            addrs.append(socket.inet_ntop(socket.AF_INET, rdata))
+        elif rtype == qtype == 28 and len(rdata) == 16:
+            addrs.append(socket.inet_ntop(socket.AF_INET6, rdata))
+    return addrs
+
+
+def resolve_all(names):
+    """name -> the addresses the host's resolver and every fleet DNS server
+    give for it. A server that fails or times out is logged and skipped; a
+    name no lookup found an address for is left out."""
+    jobs = [(name, None, None) for name in names] + [
+        (name, server, qtype)
+        for name in names
+        for server in DNS
+        for qtype in (1, 28)
+    ]
+
+    def run(job):
+        name, server, qtype = job
+        try:
+            if server is None:
+                return job, resolve(name), None
+            return job, dns_query(server, name, qtype), None
+        except (OSError, ValueError, struct.error, IndexError) as e:
+            return job, None, e
+
+    answers = {name: set() for name in names}
+    failed = {}
+    with ThreadPoolExecutor(max_workers=DNS_WORKERS) as pool:
+        for (name, server, qtype), addrs, error in pool.map(run, jobs):
+            if error is None:
+                answers[name].update(addrs)
+            elif server is not None:
+                failed.setdefault(server, error)
+            else:
+                log(f"{name}: the host's resolver failed ({error})")
+    for server, error in sorted(failed.items()):
+        log(f"DNS server {server} did not answer every query ({error})")
+    return {name: addrs for name, addrs in answers.items() if addrs}
+
+
 def load_cache():
     """slug -> {address: last seen (epoch seconds)}.
 
@@ -210,14 +318,15 @@ def gather_sets():
     oldest = now - KEEP_DAYS * 86400
     resolved = {}
     sets = {}
+    answers = resolve_all(sorted(set(DOMAINS.values())))
     for slug, name in DOMAINS.items():
         seen = {a: t for a, t in cache.get(slug, {}).items() if t >= oldest}
-        try:
-            for a in resolve(name):
+        if name in answers:
+            for a in answers[name]:
                 seen[a] = now
-        except OSError as e:
+        else:
             log(
-                f"{name} did not resolve ({e}); keeping the {len(seen)}"
+                f"{name} did not resolve; keeping the {len(seen)}"
                 f" address(es) seen in the last {KEEP_DAYS} days"
             )
         resolved[slug] = seen
