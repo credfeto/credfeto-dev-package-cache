@@ -28,6 +28,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - update script failing every run with 'Could not set npm conf permissions' (chmod without sudo)
 - certs/generate exports pfx with AES-256-CBC and a SHA-256 MAC, not legacy RC2; pfx re-exported
 ### Changed
+- Cache image pins its apk packages to minor versions (hadolint DL3018)
 - Moved sample nuget.config to client-config/nuget.config
 - Disabled nginx proxy caching as upstream services handle their own caching
 - update script no longer prunes the docker builder or system cache on buildagent-* hosts

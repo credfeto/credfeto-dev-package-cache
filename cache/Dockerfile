@@ -11,22 +11,22 @@ copy nuget.config .
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 
 RUN apk add --no-cache \
-        bash \
-        ca-certificates \
-        curl  \
-        doas \
-        git \
-        gnupg \
-        icu-libs \
-        jq \
-        krb5-libs \
-        libgcc \
-        libintl \
-        libssl3 \
-        libstdc++ \
-        openssh \
-        sed \
-        zlib
+        bash=~5.3 \
+        ca-certificates=~20261020 \
+        curl=~8.23 \
+        doas=~6.8 \
+        git=~2.54 \
+        gnupg=~2.4 \
+        icu-libs=~78.1 \
+        jq=~1.8 \
+        krb5-libs=~1.22 \
+        libgcc=~15.2 \
+        libintl=~1.0 \
+        libssl3=~3.5 \
+        libstdc++=~15.2 \
+        openssh=~10.3 \
+        sed=~4.9 \
+        zlib=~1.3
 
 # Add Updater group
 RUN \

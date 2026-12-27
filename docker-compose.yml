@@ -235,7 +235,7 @@ services:
     # to take ownership of its temp subdirectories. It also still attempts
     # setgid()/setuid() to its compiled-in `user nginx;` default even though
     # the process already starts unprivileged, so SETGID/SETUID are needed
-    # too — this is the standard minimal capability set for hardened nginx
+    # too, this is the standard minimal capability set for hardened nginx
     # containers.
     cap_add:
       - CHOWN
