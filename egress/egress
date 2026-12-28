@@ -9,25 +9,44 @@ The table is `inet dpc_egress`, with two base chains:
               one that matters most here: the NuGet, npm and .NET build
               proxies are the ones fetching from the upstream registries.
 
-It is a table of its own, not firewalld policies: the whole ruleset, including
-the address sets, is replaced in a single `nft -f` transaction. So a refresh
-never makes firewalld reload, and a failed load leaves the previous rules in
-place. firewalld keeps the ingress rules (../firewall) and never sees this
-table.
+It is a table of its own, not firewalld policies, loaded with `nft -f`, one
+transaction at a time. So a refresh never makes firewalld reload, and a failed
+load leaves the previous rules in place. firewalld keeps the ingress rules
+(../firewall) and never sees this table.
 
-Runs as root from devpkg-egress-refresh.timer (every 10 minutes), from
+Runs as root from devpkg-egress-refresh.timer (every minute), from
 egress/configure (which ../install runs) and from egress/sync. Each run:
-  * resolves the CDN-fronted names and adds the answers to the addresses
-    seen for that name in the last KEEP_DAYS days (Akamai and Docker Hub hand
-    out a different handful of a large pool on every lookup, so the latest
-    answer alone misses the address a client was given). Each name is asked
-    of every fleet DNS server (DNS) directly as well as through the host's
-    resolver: the servers do not agree (for api.nuget.org some answer from
-    one Akamai pool and some from another), and a container's lookup goes
-    through Docker's DNS to whichever server it picks, not necessarily the
-    one systemd-resolved is using (issue 82),
+  * resolves the CDN-fronted names (DOMAINS) and adds the answers to the
+    addresses seen for that name in the last KEEP_SECONDS (Akamai and Docker
+    Hub hand out a different handful of a large pool on every lookup, so the
+    latest answer alone misses the address a client was given). Each name is
+    asked of every fleet DNS server (DNS) directly as well as through the
+    host's resolver: the servers do not agree (for api.nuget.org some answer
+    from one Akamai pool and some from another), and a container's lookup
+    goes through Docker's DNS to whichever server it picks, not necessarily
+    the one systemd-resolved is using (issue 82),
   * reads the published GitHub, Cloudflare and AWS S3 eu-west-1 ranges,
-  * renders the table and loads it only if it differs from what is loaded.
+  * renders the table without the resolved addresses (the structure: chains,
+    the published ranges and empty resolved sets) and, if that differs from
+    what is loaded, replaces the whole table, resolved addresses included,
+    in one transaction,
+  * otherwise refreshes only the resolved sets, again in one transaction.
+
+Resolved addresses age out (issue 85). Akamai rotates api.nuget.org through
+more addresses than any one refresh sees, so a short refresh interval is what
+gets a new address allowed quickly, and keeping every address for days would
+pile up thousands of them. Each resolved set is a `flags timeout` set, and
+every element carries the time it has left: KEEP_SECONDS after the run that
+last saw it. CACHE_FILE (address -> last seen) holds the same KEEP_SECONDS
+window, so the file and the kernel agree on when an address goes; the file is
+what a table reload (after a reboot or a change to the structure) restores the
+elements from, with the time each has left. A refresh flushes each resolved
+set and adds all of its live elements back in the same transaction, so a
+packet sees either the old set or the new one, never a set without an address
+that is still live; an address seen again just gets its full timeout back.
+If refreshes stop, the kernel still removes each address when its time is up.
+The published ranges (ghnet, cfnet, s3net) are interval sets without
+timeouts, as before.
 
 Enforcement comes from ENFORCE_FILE, which egress/configure writes from
 DEVPKG_FIREWALL_ENFORCE in ../.env: "true" drops unmatched new connections;
@@ -53,8 +72,11 @@ PREFIX = "devpkg-egress"
 STATE_DIR = "/var/lib/credfeto-dev-package-cache"
 ENFORCE_FILE = os.path.join(STATE_DIR, "egress-enforce")
 CACHE_FILE = os.path.join(STATE_DIR, "egress-resolved.json")
-# How long a resolved address stays allowed after it was last seen.
-KEEP_DAYS = 7
+# How long a resolved address stays allowed after the last refresh that saw
+# it, in CACHE_FILE and as the nftables timeout of its set element. Two hours
+# rides out a DNS outage far longer than any client's cached answer lasts
+# (Akamai's TTLs are seconds to minutes) while letting rotated addresses go.
+KEEP_SECONDS = 2 * 3600
 # Seconds to wait for each fleet DNS server's answer, and how many queries
 # run at once, so a dead server cannot hold up a refresh.
 DNS_TIMEOUT = 2
@@ -186,6 +208,29 @@ def split(nets):
     )
 
 
+def nat64_addr(v4addr):
+    """The NAT64 form of a single IPv4 address."""
+    return ipaddress.IPv6Address(int(NAT64.network_address) + int(v4addr))
+
+
+def split_addrs(seen):
+    """address -> expiry (epoch seconds), split into IPv4 and IPv6, the IPv6
+    side including the NAT64 form of every IPv4 address with the same
+    expiry. Resolver-supplied 64:ff9b:: answers are dropped and recomputed
+    from the IPv4 answers, so DNS64 state cannot make the sets flap."""
+    v4 = {}
+    v6 = {}
+    for text, expires in seen.items():
+        addr = ipaddress.ip_address(text)
+        if addr.version == 4:
+            v4[addr] = max(expires, v4.get(addr, 0))
+            v6addr = nat64_addr(addr)
+            v6[v6addr] = max(expires, v6.get(v6addr, 0))
+        elif addr not in NAT64:
+            v6[addr] = max(expires, v6.get(addr, 0))
+    return v4, v6
+
+
 def resolve(name):
     infos = socket.getaddrinfo(name, 443, proto=socket.IPPROTO_TCP)
     return sorted({info[4][0] for info in infos})
@@ -312,28 +357,40 @@ def read_ranges(path):
 
 
 def gather_sets():
-    """slug -> (v4 networks, v6 networks)."""
+    """(slug -> (v4 networks, v6 networks) for the published ranges,
+    slug -> (v4, v6 address -> expiry) for the resolved names)."""
     cache = load_cache()
     now = int(time.time())
-    oldest = now - KEEP_DAYS * 86400
+    oldest = now - KEEP_SECONDS
     resolved = {}
+    addrs = {}
     sets = {}
+    changes = []
     answers = resolve_all(sorted(set(DOMAINS.values())))
     for slug, name in DOMAINS.items():
-        seen = {a: t for a, t in cache.get(slug, {}).items() if t >= oldest}
+        before = cache.get(slug, {})
+        seen = {a: t for a, t in before.items() if t > oldest}
+        aged = len(before) - len(seen)
         if name in answers:
             for a in answers[name]:
                 seen[a] = now
         else:
+            # Not re-armed: with no answers there is nothing new to allow,
+            # and what is there still expires KEEP_SECONDS after it was last
+            # seen.
             log(
                 f"{name} did not resolve; keeping the {len(seen)}"
-                f" address(es) seen in the last {KEEP_DAYS} days"
+                f" address(es) seen in the last {KEEP_SECONDS // 60} minutes"
             )
+        new = len(set(seen) - set(before))
+        if new or aged:
+            changes.append(f"{slug} +{new} -{aged}")
         resolved[slug] = seen
-        # Resolver-supplied 64:ff9b:: answers are dropped by split() and
-        # recomputed from the IPv4 answers, so DNS64 state cannot make the
-        # sets flap between runs.
-        sets[slug] = split([ipaddress.ip_network(a) for a in seen])
+        addrs[slug] = split_addrs(
+            {a: t + KEEP_SECONDS for a, t in seen.items()}
+        )
+    if changes:
+        log(f"resolved addresses new/aged out: {', '.join(changes)}")
     for slug, filename in RANGES.items():
         path = os.path.join(RANGES_DIR, filename)
         try:
@@ -348,7 +405,7 @@ def gather_sets():
     with os.fdopen(fd, "w") as f:
         json.dump(resolved, f, indent=1, sort_keys=True)
     os.replace(tmp, CACHE_FILE)
-    return sets
+    return sets, addrs
 
 
 def default_gateways():
@@ -387,12 +444,15 @@ def addr_rules(addrs, match):
 
 
 def set_rules(slugs, sets, match):
+    """A resolved set (DOMAINS) is always there, even empty, since its
+    elements change without the table being reloaded; a published-range set
+    only when it has entries."""
     rules = []
     for slug in slugs:
-        v4, v6 = sets[slug]
-        if v4:
+        v4, v6 = sets.get(slug, ([], []))
+        if v4 or slug in DOMAINS:
             rules.append(f"ip daddr @{slug}_v4 {match} accept")
-        if v6:
+        if v6 or slug in DOMAINS:
             rules.append(f"ip6 daddr @{slug}_v6 {match} accept")
     return rules
 
@@ -434,6 +494,14 @@ def render(sets, enforce):
             out.append(
                 f"\t\telements = {{ {', '.join(str(n) for n in nets)} }}"
             )
+            out.append("\t}")
+    # The resolved sets, empty: render_elements() fills them. Single
+    # addresses, so a plain hash set with per-element timeouts.
+    for slug in sorted(DOMAINS):
+        for suffix, kind in (("v4", "ipv4_addr"), ("v6", "ipv6_addr")):
+            out.append(f"\tset {slug}_{suffix} {{")
+            out.append(f"\t\ttype {kind}; flags timeout;")
+            out.append(f"\t\ttimeout {KEEP_SECONDS}s;")
             out.append("\t}")
 
     dns = "meta l4proto { tcp, udp } th dport 53"
@@ -489,6 +557,45 @@ def render(sets, enforce):
     return "\n".join(out) + "\n"
 
 
+def render_elements(addrs):
+    """One transaction that sets every resolved set to exactly its live
+    addresses, each with the time it has left: flush, then add them back. In
+    one transaction, so no packet sees a set without an address that is
+    still live."""
+    now = int(time.time())
+    out = []
+    for slug, (v4, v6) in sorted(addrs.items()):
+        for suffix, fam in (("v4", v4), ("v6", v6)):
+            name = f"inet {TABLE} {slug}_{suffix}"
+            out.append(f"flush set {name}")
+            elements = [
+                f"{a} timeout {max(1, expires - now)}s"
+                for a, expires in sorted(fam.items())
+                if expires > now
+            ]
+            if elements:
+                out.append(f"add element {name} {{ {', '.join(elements)} }}")
+    return "\n".join(out) + "\n"
+
+
+def apply(text):
+    """Checks, then loads, text as one nft transaction. None on success,
+    else what nft said; a failure leaves the loaded ruleset as it was."""
+    fd, path = tempfile.mkstemp(dir=STATE_DIR, suffix=".nft")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    try:
+        # Check first, so a bad ruleset never touches the loaded one; the
+        # load itself is one transaction as well.
+        for args in (["nft", "-c", "-f", path], ["nft", "-f", path]):
+            run = subprocess.run(args, capture_output=True, text=True)
+            if run.returncode != 0:
+                return run.stderr
+        return None
+    finally:
+        os.unlink(path)
+
+
 def loaded():
     try:
         with open(LOADED_FILE) as f:
@@ -518,31 +625,26 @@ def main():
             enforce = f.read().strip() == "true"
     except OSError:
         enforce = False
-    text = render(gather_sets(), enforce)
-    if text == loaded():
-        return
-    fd, path = tempfile.mkstemp(dir=STATE_DIR, suffix=".nft")
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    # Check first, so a bad ruleset never touches the loaded one; the load
-    # itself is one transaction as well.
-    check = subprocess.run(
-        ["nft", "-c", "-f", path], capture_output=True, text=True
-    )
-    if check.returncode != 0:
-        os.unlink(path)
+    sets, addrs = gather_sets()
+    structure = render(sets, enforce)
+    elements = render_elements(addrs)
+    if structure == loaded():
+        error = apply(elements)
+        if error is None:
+            return
+        log(f"resolved set refresh failed; reloading the table:\n{error}")
+    # The structure and the resolved addresses in one transaction, so the
+    # new table never goes live without them.
+    error = apply(structure + elements)
+    if error is not None:
         sys.exit(
             "egress: ruleset rejected, previous one left in place:\n"
-            f"{check.stderr}"
+            f"{error}"
         )
-    load = subprocess.run(["nft", "-f", path], capture_output=True, text=True)
-    if load.returncode != 0:
-        os.unlink(path)
-        sys.exit(
-            "egress: load failed, previous ruleset left in place:\n"
-            f"{load.stderr}"
-        )
-    os.replace(path, LOADED_FILE)
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, suffix=".nft")
+    with os.fdopen(fd, "w") as f:
+        f.write(structure)
+    os.replace(tmp, LOADED_FILE)
     mode = "enforcing" if enforce else "observation mode"
     log(f"loaded table inet {TABLE} ({mode})")
 

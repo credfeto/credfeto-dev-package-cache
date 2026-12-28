@@ -9,9 +9,10 @@
 # Egress: one nftables table, inet dpc_egress, built and loaded by
 # egress/egress (see there): host_out for what the host itself may connect to,
 # docker_fwd for what the containers (the NuGet, npm and .NET build proxies,
-# Watchtower) may connect to. The whole table, address sets included, is
-# replaced in one nft transaction, so a refresh never reloads firewalld and a
-# failed load keeps the previous rules.
+# Watchtower) may connect to. Every load is one nft transaction (the whole
+# table when its rules or published ranges change, otherwise just the resolved
+# addresses, which carry a 2 h timeout), so a refresh never reloads firewalld
+# and a failed load keeps the previous rules.
 #
 # DEVPKG_FIREWALL_ENFORCE=true in .env is the single enforcement knob: the
 # table drops what it does not allow. Otherwise (the default) unmatched traffic

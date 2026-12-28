@@ -12,16 +12,17 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Security
 - Host egress firewall (`egress/configure`, `inet dpc_egress`) in observation mode until enforced
 - Ingress nftables table (`inet dpc_ingress`) so only the reverse proxies reach the published ports
-- Hardened containers in docker-compose.yml with read-only root filesystems plus tmpfs scratch mounts
-- Hardened containers by dropping all capabilities and setting no-new-privileges, except devpkg-nginx
+- Hardened containers in docker-compose.yml with read-only root filesystems and tmpfs scratch mounts
+- Hardened containers by dropping all capabilities and setting no-new-privileges, bar devpkg-nginx
 - Switched devpkg-nginx to nginxinc/nginx-unprivileged and re-applied cap_drop / no-new-privileges
 - Pinned an explicit 1777 mode on devpkg-nginx's tmpfs mounts so they are writable on all hosts
 ### Added
 ### Fixed
 - Egress refresh asks every fleet DNS server so rotating Akamai NuGet addresses are allowed (#82)
+- Egress refresh runs every minute; resolved addresses expire 2 h after last seen (nft timeout, #85)
 - FunFair NuGet proxies also rewrite the legacy dash-style S3 endpoint so clients stay on the cache
 - install runs the update and prune services as the checkout owner, fixing 200/CHDIR under /root
-- Fixed OpenSSL 3.x PKCS12 passphrase compatibility with -legacy in certs/generate; regenerated certs
+- Fixed OpenSSL 3.x PKCS12 passphrase compatibility with -legacy in certs/generate; new certs
 - Nginx cache directory not given correct ownership on install, causing permission denied errors
 - Increased nginx proxy timeouts to 99s on the NuGet/npm cache vhosts, fixing cold-cache 504 errors
 - Trimmed trailing whitespace in committed local-dev TLS cert comments so pre-commit passes
@@ -35,11 +36,11 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Push development container images to ghcr.io/credfeto and point docker-compose at them.
 - Image pruning during update now keeps the latest and highest version tag of each image
 - Added watchtower image cleanup and a WATCHTOWER_SCHEDULE cron (replacing WATCHTOWER_POLL_INTERVAL)
-- Pinned GitHub Actions uses: references to commit SHAs and enabled Dependabot github-actions updates
+- Pinned GitHub Actions uses: references to commit SHAs; enabled Dependabot github-actions updates
 - Update egress ranges workflow to use the shared commit action instead of git-auto-commit-action
 ### Deprecated
 ### Removed
-- devpkg-dozzle log viewer, redundant with VictoriaLogs; `./update` removes it, `firewall` closes 8080
+- devpkg-dozzle viewer, redundant with VictoriaLogs; `./update` removes it, `firewall` closes 8080
 ### Deployment Changes
 - Run `sudo ./install` (or `sudo egress/configure`) once per cache to install the egress firewall
 
