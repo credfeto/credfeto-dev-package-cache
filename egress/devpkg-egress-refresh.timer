@@ -3,11 +3,19 @@ Description=Periodically refresh the dev package cache's egress nftables table
 
 [Timer]
 OnBootSec=30s
-OnUnitActiveSec=10min
+# Every minute (issue 85): a new Akamai address for api.nuget.org is dropped
+# until a refresh has seen it, so the interval is the gap. A run asks each of
+# the 12 fleet DNS addresses for A and AAAA of every name in DOMAINS (about
+# 340 queries), so two hosts at 1 min put about 2 queries a second on each
+# DNS server, nearly all answered from cache: cheap enough that the shorter
+# gap of 1 min wins over 2 min. Each address stays allowed for 2 h after the
+# last run that saw it (KEEP_SECONDS in egress/egress, as an nft timeout).
+OnUnitActiveSec=1min
 # Wall-clock trigger as well: the monotonic triggers above never re-arm if the
 # boot trigger is missed (e.g. the units are rewritten after boot).
-OnCalendar=*:0/10
-RandomizedDelaySec=1min
+OnCalendar=*:*:00
+# Small, so the two hosts' runs spread out without stretching the gap.
+RandomizedDelaySec=15s
 AccuracySec=1s
 Persistent=true
 
