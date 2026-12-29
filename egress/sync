@@ -5,9 +5,10 @@
 # ../ingress/configure) when anything under egress/ or ingress/ changed since the commit ./configure last applied (for example the
 # daily egress-ranges commit).
 #
-# It does NOT pull: ../update already pulls the checkout every 5 minutes
-# (credfeto-package-cache.timer), and two pullers would race on the git index
-# lock. This only applies what ../update has pulled.
+# It does NOT pull: ../update already pulls the checkout every hour
+# (devpkg-update.timer, which also starts this unit after a pull that brought
+# new commits), and two pullers would race on the git index lock. This only
+# applies what ../update has pulled.
 #
 # Runs as root via devpkg-firewall-sync.timer, which ./configure installs.
 
