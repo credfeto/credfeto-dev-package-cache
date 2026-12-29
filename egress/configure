@@ -2,14 +2,14 @@
 
 # Locks the dev package cache's egress down. Called by ../install as root;
 # after that devpkg-firewall-sync.timer re-runs it whenever egress/ changes.
-# It is deliberately NOT called from ../update: that runs every 5 minutes from
-# credfeto-package-cache.timer and does the git pull, and the sync timer picks
-# up what it pulled.
+# It is deliberately NOT called from ../update: that runs every hour from
+# devpkg-update.timer and does the git pull, and the sync timer picks up what
+# it pulled.
 #
 # Egress: one nftables table, inet dpc_egress, built and loaded by
 # egress/egress (see there): host_out for what the host itself may connect to,
-# docker_fwd for what the containers (the NuGet, npm and .NET build proxies,
-# Watchtower) may connect to. Every load is one nft transaction (the whole
+# docker_fwd for what the containers (the NuGet, npm and .NET build proxies)
+# may connect to. Every load is one nft transaction (the whole
 # table when its rules or published ranges change, otherwise just the resolved
 # addresses, which carry a 2 h timeout), so a refresh never reloads firewalld
 # and a failed load keeps the previous rules.

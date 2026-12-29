@@ -36,6 +36,15 @@ is_ai_agent() {
     [ "${CLAUDECODE}" = "1" ]
 }
 
+# Root (./update from devpkg-update.timer) runs docker directly; anyone else goes through sudo.
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 DRY=0
 case "${1:-}" in
     "") ;;
@@ -50,21 +59,21 @@ case "${1:-}" in
 esac
 
 command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH"
-command -v sudo >/dev/null 2>&1 || die "sudo is not installed or not on PATH"
+[ "$(id -u)" -eq 0 ] || command -v sudo >/dev/null 2>&1 || die "sudo is not installed or not on PATH"
 
-repos=$(sudo docker image ls --format '{{.Repository}} {{.Tag}}' | grep -v ' <none>$' | awk '{print $1}' | sort -u) ||
+repos=$(as_root docker image ls --format '{{.Repository}} {{.Tag}}' | grep -v ' <none>$' | awk '{print $1}' | sort -u) ||
     die "Failed to list docker images"
 
 removed=0
 for repo in $repos; do
-    tags=$(sudo docker image ls "$repo" --format '{{.Tag}}' | grep -v '^<none>$')
+    tags=$(as_root docker image ls "$repo" --format '{{.Tag}}' | grep -v '^<none>$')
     keep=$(printf '%s\n' "$tags" | grep -v '^latest$' | sort -V | tail -1)
     for t in $tags; do
         [ "$t" = latest ] && continue
         [ "$t" = "$keep" ] && continue
         if [ "$DRY" = 1 ]; then
             info "would remove $repo:$t (keeping ${keep:-latest})"
-        elif sudo docker rmi "$repo:$t" >/dev/null 2>&1; then
+        elif as_root docker rmi "$repo:$t" >/dev/null 2>&1; then
             info "removed $repo:$t"
             removed=$((removed + 1))
         fi
@@ -72,9 +81,9 @@ for repo in $repos; do
 done
 
 if [ "$DRY" = 1 ]; then
-    dangling=$(sudo docker image ls -f dangling=true -q | wc -l)
+    dangling=$(as_root docker image ls -f dangling=true -q | wc -l)
     success "Dry run complete: $dangling dangling images would be pruned"
 else
-    sudo docker image prune -f >/dev/null || die "Failed to prune dangling images"
+    as_root docker image prune -f >/dev/null || die "Failed to prune dangling images"
     success "Pruned: removed $removed tagged images and all dangling images"
 fi

@@ -26,13 +26,39 @@ cp .env.example .env
 
 If `update` has already created a `.env`, add the variables you want to override to it instead.
 
-* `WATCHTOWER_SCHEDULE` - when Watchtower checks for updated images. A 6-field cron expression with seconds first. Default `0 6 * * * *` (6 minutes past every hour).
+* `UPDATE_MINUTE` - the minute past each hour (`0`-`59`) at which `devpkg-update.timer` runs `update`. Default: the minute of an old `WATCHTOWER_SCHEDULE` in `.env`, else `6`. See [Scheduled updates](#scheduled-updates).
 
-Watchtower removes the old images after updating a container.
+## Scheduled updates
+
+`update` installs and enables `devpkg-update.timer`, which runs `update` as root through `devpkg-update.service` once an hour, at a fixed minute with no random delay. Nothing else updates the containers. It replaces the old `credfeto-package-cache.timer`, which ran `update` every 5 minutes; `update` removes that timer.
+
+Each run:
+
+1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
+2. When run by hand, or when the pull brought new commits, sets the ownership of the cache directories and the permissions of the mounted files, and creates the docker volumes.
+3. Pulls the images (`docker compose pull`) and runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed, then prunes old images (`docker_prune_keep_latest`) and, except on `buildagent-*` hosts, the builder and system caches. A run with nothing new recreates nothing.
+4. After a pull that brought new commits, starts `devpkg-firewall-sync.service`, so a firewall change applies straight away.
+5. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
+
+A manual `update` and the timer both hold `/run/devpkg-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while a manual one is active is skipped. As root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
+
+| Variable        | Required | Default                              | Description                                                           |
+|-----------------|----------|--------------------------------------|-----------------------------------------------------------------------|
+| `UPDATE_MINUTE` | No       | minute of `WATCHTOWER_SCHEDULE`, `6` | Minute past each hour (`0`-`59`) at which `devpkg-update.timer` runs. |
+
+When `UPDATE_MINUTE` is unset, the minute comes from the minute field of an old `WATCHTOWER_SCHEDULE` still in `.env` (`0 15 * * * *` or `15 * * * *` gives minute `15`), so a host keeps its old Watchtower slot without an `.env` edit; with neither set, the timer runs at 6 minutes past the hour, the old Watchtower default. The two caches are redundant, so give each its own minute (dev-cache-01 `15`, dev-cache-02 `45`): they must never update at the same time. After changing `UPDATE_MINUTE`, run `./update` to apply it.
+
+To update by hand and check the timer:
+
+```bash
+./update
+systemctl list-timers devpkg-update.timer
+journalctl -u devpkg-update.service --since -1d
+```
 
 ## Egress firewall
 
-`install` runs `egress/configure`, which loads one nftables table, `inet dpc_egress`, limiting what the host (`host_out`) and the containers (`docker_fwd`) may connect to: the package upstreams the proxies are configured with (api.nuget.org, the NuGet search host azuresearch-ussc.nuget.org built into the NuGet proxy, the FunFair S3 feeds, registry.npmjs.org, builds.dotnet.microsoft.com), GitHub, ghcr.io and Docker Hub, the reverse proxies, DNS, NTP and central logging. CDN-fronted names are resolved every minute by `devpkg-egress-refresh.timer`, asking every fleet DNS server as well as the host's resolver, because the servers hand out different CDN addresses (api.nuget.org comes from two Akamai pools) and a container may use a different server from the host; each address stays allowed for 2 hours after it was last seen, as an nftables element timeout (the same window as `/var/lib/credfeto-dev-package-cache/egress-resolved.json`, which restores the elements when the table is reloaded), so rotated Akamai addresses age out instead of piling up, and a refresh replaces the resolved sets' elements in one transaction; GitHub, Cloudflare and AWS S3 eu-west-1 use their published ranges, refreshed daily by the `Repo: Update egress ranges` workflow. `devpkg-firewall-sync.timer` re-applies the firewall when `egress/` changes (it does not pull: `update` does).
+`install` runs `egress/configure`, which loads one nftables table, `inet dpc_egress`, limiting what the host (`host_out`) and the containers (`docker_fwd`) may connect to: the package upstreams the proxies are configured with (api.nuget.org, the NuGet search host azuresearch-ussc.nuget.org built into the NuGet proxy, the FunFair S3 feeds, registry.npmjs.org, builds.dotnet.microsoft.com), GitHub, ghcr.io and Docker Hub, the reverse proxies, DNS, NTP and central logging. CDN-fronted names are resolved every minute by `devpkg-egress-refresh.timer`, asking every fleet DNS server as well as the host's resolver, because the servers hand out different CDN addresses (api.nuget.org comes from two Akamai pools) and a container may use a different server from the host; each address stays allowed for 2 hours after it was last seen, as an nftables element timeout (the same window as `/var/lib/credfeto-dev-package-cache/egress-resolved.json`, which restores the elements when the table is reloaded), so rotated Akamai addresses age out instead of piling up, and a refresh replaces the resolved sets' elements in one transaction; GitHub, Cloudflare and AWS S3 eu-west-1 use their published ranges, refreshed daily by the `Repo: Update egress ranges` workflow. `devpkg-firewall-sync.timer` re-applies the firewall when `egress/` changes (it does not pull: `update` does, hourly, and starts the sync after a pull that brought new commits).
 
 By default it only observes: anything not on the allow-list still flows and is logged. Review it with:
 

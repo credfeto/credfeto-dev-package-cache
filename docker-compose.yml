@@ -3,24 +3,6 @@
 # version: "3.8"
 
 services:
-  devpkg-watchtower:
-    image: nickfedor/watchtower:latest
-    container_name: devpkg-watchtower
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    restart: always
-    read_only: true
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    tmpfs:
-      - /tmp
-    environment:
-      WATCHTOWER_NOTIFICATIONS_HOSTNAME: dev-cache
-      WATCHTOWER_CLEANUP: "true"
-      WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE:-0 6 * * * *}"
-
   devpkg-restarter:
     image: ghcr.io/credfeto/cache-restarter:latest
     container_name: devpkg-restarter

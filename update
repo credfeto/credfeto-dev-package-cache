@@ -1,4 +1,21 @@
-#! /bin/sh
+#!/bin/sh
+
+# Brings the dev package cache up to date with this repo and its images: pulls
+# the checkout (re-running itself once if that changed it), then pulls the
+# images and recreates only the containers whose image or config changed.
+#
+# Run it by hand as a user with sudo, or as root. devpkg-update.timer runs it
+# as root every hour at UPDATE_MINUTE (see README.md, "Scheduled updates");
+# this script installs and enables that timer itself. A manual run and the
+# timer never overlap: both hold /run/devpkg-update.lock.
+#
+# A run from the timer with nothing new pulls, finds nothing to do and exits 0.
+# A manual run, or any run that pulled new commits, also sets up the host (cache
+# directory ownership, file permissions, docker volumes) and removes the old
+# 5-minute credfeto-package-cache timer. Any failure exits non-zero, so a failed
+# scheduled run shows in `systemctl --failed`.
+
+set -eu
 
 die() {
     printf '\n\033[31m✗\033[0m %s\n' "$*" >&2
@@ -13,113 +30,301 @@ info() {
     printf '\n\033[32m→\033[0m %s\n' "$*"
 }
 
-BASEDIR="$(dirname "$(readlink -f "$0")")"
+is_root() {
+    [ "$(id -u)" -eq 0 ]
+}
 
-git pull
+# Root (the timer) runs commands directly; anyone else goes through sudo.
+as_root() {
+    if is_root; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
 
-[ -d /cache/ ] || sudo mkdir /cache
-[ -d /cache/nginx ] || sudo mkdir /cache/nginx
-[ -d /cache/npm ] || sudo mkdir /cache/npm
-[ -d /cache/nuget ] || sudo mkdir /cache/nuget
-[ -d /cache/nuget/api.nuget.local ] || sudo mkdir /cache/nuget/api.nuget.local
-[ -d /cache/nuget/funfair.nuget.local ] || sudo mkdir /cache/nuget/funfair.nuget.local
-[ -d /cache/nuget/funfair-prerelease.nuget.local ] || sudo mkdir /cache/nuget/funfair-prerelease.nuget.local
-[ -d /cache/npm/storage ] || sudo mkdir /cache/npm/storage
-[ -d /cache/proxy ] || sudo mkdir /cache/proxy
-[ -d /cache/downloads ] || sudo mkdir /cache/downloads
-[ -d /cache/dotnet ] || sudo mkdir /cache/dotnet
+# The last assignment of $1 in .env, trimmed and without surrounding quotes.
+env_value() {
+    grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" 2>/dev/null | tail -n 1 | cut -d= -f2- |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 
-if [ ! -f "$BASEDIR/.env" ]; then
-  {
-    echo "API_NUGET_URL=https://api.nuget.local:5555"
-    echo "FUNFAIR_NUGET_URL=https://funfair.nuget.local:5555"
-    echo "FUNFAIR_PRERELEASE_NUGET_URL=https://funfair-prerelease.nuget.local:5555"
-    echo "NPM_URL=https://npm.local:5555"
-  } > "$BASEDIR/.env"
+# Prints the minute (00-59) devpkg-update.timer fires at: UPDATE_MINUTE, else the
+# minute field of the host's old WATCHTOWER_SCHEDULE (a 6-field cron with
+# seconds, "0 17 * * * *", or a 5-field one, "17 * * * *"), so a host keeps its
+# old slot without an .env edit; else DEFAULT_UPDATE_MINUTE.
+update_minute() {
+    minute="$(env_value UPDATE_MINUTE)"
+    source_name="UPDATE_MINUTE"
+
+    if [ -z "${minute}" ]; then
+        schedule="$(env_value WATCHTOWER_SCHEDULE)"
+        source_name="WATCHTOWER_SCHEDULE"
+
+        # The fields hold '*', which must not glob.
+        set -f
+        # shellcheck disable=SC2086 # intentional word splitting into the cron fields
+        set -- ${schedule}
+        set +f
+
+        case "$#" in
+            6) minute="$2" ;;
+            5) minute="$1" ;;
+            0) minute="" ;;
+            *) die "WATCHTOWER_SCHEDULE in ${ENV_FILE} is not a 5 or 6 field cron expression - set UPDATE_MINUTE" ;;
+        esac
+    fi
+
+    if [ -z "${minute}" ]; then
+        minute="${DEFAULT_UPDATE_MINUTE}"
+        source_name="the default"
+    fi
+
+    case "${minute}" in
+        [0-9]) minute="0${minute}" ;;
+        [0-5][0-9]) ;;
+        *) die "The update minute from ${source_name} is '${minute}', not a single minute 0-59 - set UPDATE_MINUTE in ${ENV_FILE}" ;;
+    esac
+
+    printf '%s\n' "${minute}"
+}
+
+# Runs git in the checkout. As root, git runs as the checkout's owner, so a
+# scheduled pull neither trips git's safe.directory ownership check nor leaves
+# root-owned files in .git that a later pull by that user could not replace.
+repo_git() {
+    if is_root && [ "${REPO_OWNER}" != "root" ]; then
+        command -v runuser >/dev/null 2>&1 || die "runuser is required to run git as ${REPO_OWNER}"
+        owner_home="$(getent passwd "${REPO_OWNER}" | cut -d: -f6)"
+        [ -n "${owner_home}" ] || die "Could not find the home directory of ${REPO_OWNER}"
+        runuser -u "${REPO_OWNER}" -- env HOME="${owner_home}" git -C "${BASEDIR}" "$@"
+    else
+        git -C "${BASEDIR}" "$@"
+    fi
+}
+
+# Installs a unit file when it differs from the installed one. Prints its name
+# when it changed.
+install_unit() {
+    source_file="$1"
+    unit="$2"
+    target="${SYSTEMD_DIR}/${unit}"
+
+    if [ -f "${target}" ] && cmp -s "${source_file}" "${target}"; then
+        return
+    fi
+
+    as_root install -m 644 "${source_file}" "${target}" || die "Failed to install ${target}"
+    printf '%s\n' "${unit}"
+}
+
+ensure_update_timer() {
+    minute="$(update_minute)"
+
+    as_root ln -sfn "${SELF}" "${UPDATE_LINK}" || die "Failed to link ${UPDATE_LINK}"
+
+    timer_tmp="$(mktemp "${TMPDIR:-/tmp}/devpkg-update.timer.XXXXXX")" || die "Failed to create a temporary file"
+    trap 'rm -f "${timer_tmp}"' EXIT HUP INT TERM
+    sed -e "s|@UPDATE_MINUTE@|${minute}|g" "${BASEDIR}/systemd/devpkg-update.timer" > "${timer_tmp}" ||
+        die "Failed to render devpkg-update.timer"
+
+    changed="$(install_unit "${BASEDIR}/systemd/devpkg-update.service" devpkg-update.service)"
+    changed="${changed}$(install_unit "${timer_tmp}" devpkg-update.timer)"
+
+    rm -f "${timer_tmp}"
+    trap - EXIT HUP INT TERM
+
+    if [ -n "${changed}" ]; then
+        info "Installing devpkg-update.timer (hourly at minute ${minute})"
+        as_root systemctl daemon-reload || die "Failed to reload systemd"
+        as_root systemctl enable devpkg-update.timer >/dev/null 2>&1 || die "Failed to enable devpkg-update.timer"
+        # Restarting the timer leaves a running devpkg-update.service alone.
+        as_root systemctl restart devpkg-update.timer || die "Failed to start devpkg-update.timer"
+        return
+    fi
+
+    as_root systemctl is-enabled --quiet devpkg-update.timer ||
+        as_root systemctl enable devpkg-update.timer >/dev/null 2>&1 || die "Failed to enable devpkg-update.timer"
+    as_root systemctl is-active --quiet devpkg-update.timer ||
+        as_root systemctl start devpkg-update.timer || die "Failed to start devpkg-update.timer"
+}
+
+# The old credfeto-package-cache timer ran ./update every 5 minutes as the
+# checkout's owner. devpkg-update.timer replaces it.
+remove_old_update_timer() {
+    old_service="${SYSTEMD_DIR}/credfeto-package-cache.service"
+    old_timer="${SYSTEMD_DIR}/credfeto-package-cache.timer"
+
+    [ -f "${old_service}" ] || [ -f "${old_timer}" ] || return 0
+
+    info "Removing the old credfeto-package-cache timer"
+    if [ -f "${old_timer}" ]; then
+        # Stops only the timer; a run of the old service that called this finishes normally.
+        as_root systemctl disable --now credfeto-package-cache.timer || die "Failed to stop credfeto-package-cache.timer"
+    fi
+    as_root rm -f "${old_timer}" "${old_service}" || die "Failed to remove the old credfeto-package-cache units"
+    as_root systemctl daemon-reload || die "Failed to reload systemd"
+}
+
+ensure_cache_dirs() {
+    for dir in /cache /cache/nginx /cache/npm /cache/nuget /cache/nuget/api.nuget.local \
+        /cache/nuget/funfair.nuget.local /cache/nuget/funfair-prerelease.nuget.local /cache/npm/storage \
+        /cache/proxy /cache/downloads /cache/dotnet; do
+        [ -d "${dir}" ] || as_root mkdir "${dir}" || die "Could not create ${dir}"
+    done
+}
+
+ensure_env_file() {
+    [ -f "${ENV_FILE}" ] && return 0
+
+    {
+        echo "API_NUGET_URL=https://api.nuget.local:5555"
+        echo "FUNFAIR_NUGET_URL=https://funfair.nuget.local:5555"
+        echo "FUNFAIR_PRERELEASE_NUGET_URL=https://funfair-prerelease.nuget.local:5555"
+        echo "NPM_URL=https://npm.local:5555"
+    } > "${ENV_FILE}" || die "Could not create ${ENV_FILE}"
+}
+
+ensure_dh_params() {
+    [ -f "${BASEDIR}/certs/dh.pem" ] && return 0
+
+    info "Generating PFS"
+    openssl dhparam -out "${BASEDIR}/certs/dh.pem" 4096 || die "Could not generate ${BASEDIR}/certs/dh.pem"
+}
+
+create_volume() {
+    device="$1"
+    name="$2"
+
+    as_root docker volume create \
+        --opt type=none \
+        --opt o=bind \
+        --opt device="${device}" \
+        "${name}" >/dev/null || die "Could not create the ${name} docker volume"
+}
+
+# Ownership and permissions of the cache directories and mounted files, and the
+# docker volumes. The recursive chowns walk the whole cache, so a scheduled run
+# with nothing new skips this.
+configure_host() {
+    info "Setting ownership of the cache directories"
+    as_root chown -R 10001:65533 "${BASEDIR}/npm/conf" || die "Could not set npm-conf permissions"
+    as_root chown -R 10001:65533 /cache/npm || die "Could not set npm permissions"
+    as_root chown -R 1654:1654 /cache/nuget || die "Could not set nuget permissions"
+    as_root chown -R 1654:1654 /cache/proxy || die "Could not set proxy permissions"
+    as_root chown -R 998:998 /cache/downloads || die "Could not set cache permissions"
+    as_root chown -R 998:998 /cache/dotnet || die "Could not set cache permissions"
+    as_root chown -R 101:101 /cache/nginx || die "Could not set nginx cache permissions"
+
+    info "Setting permissions on files mounted into containers"
+    as_root chmod a+rx "${BASEDIR}/certs" || die "Could not set certs directory permissions"
+    as_root chmod a+r "${BASEDIR}"/certs/* || die "Could not set certs file permissions"
+    as_root chmod a+r "${BASEDIR}/cache.appsettings.json" || die "Could not set appsettings permissions"
+    as_root chmod -R a+rX "${BASEDIR}/npm/conf" || die "Could not set npm conf permissions"
+
+    info "Ensuring the docker volumes exist"
+    create_volume /cache/downloads cache_downloads
+    create_volume /cache/dotnet cache_dotnet
+    create_volume /cache/proxy cache_proxy
+    create_volume /cache/nuget/api.nuget.local cache_api_nuget_org
+    create_volume /cache/nuget/funfair.nuget.local cache_funfair_release
+    create_volume /cache/nuget/funfair-prerelease.nuget.local cache_funfair_prerelease
+    create_volume /cache/npm/storage cache_npm_storage
+    create_volume /cache/nginx cache_nginx
+}
+
+SELF="$(readlink -f "$0")"
+BASEDIR="$(dirname "${SELF}")"
+ENV_FILE="${BASEDIR}/.env"
+# Keep in sync with systemd/devpkg-update.service.
+LOCK_FILE="/run/devpkg-update.lock"
+UPDATE_LINK="/usr/local/sbin/devpkg-update"
+SYSTEMD_DIR="/etc/systemd/system"
+# The old compose default for WATCHTOWER_SCHEDULE was "0 6 * * * *".
+DEFAULT_UPDATE_MINUTE="06"
+
+# --- One run at a time. devpkg-update.service takes the lock itself and sets
+# DEVPKG_UPDATE_LOCKED; a manual run takes it here and runs this script again
+# under it.
+if [ "${DEVPKG_UPDATE_LOCKED:-}" != "1" ]; then
+    command -v flock >/dev/null 2>&1 || die "flock is required"
+
+    if ! is_root; then
+        # Only root can create files in /run; anyone can lock an existing one.
+        command -v sudo >/dev/null 2>&1 || die "sudo is required"
+        sudo touch "${LOCK_FILE}" || die "Failed to create ${LOCK_FILE}"
+    fi
+
+    lock_status=0
+    DEVPKG_UPDATE_LOCKED=1 flock -n -E 75 "${LOCK_FILE}" "${SELF}" "$@" || lock_status=$?
+    [ "${lock_status}" -ne 75 ] || die "Another update is already running (${LOCK_FILE} is locked)"
+    exit "${lock_status}"
 fi
 
-sudo chown -R 10001:65533 "$BASEDIR/npm/conf" || die "Could not set npm-conf permissions"
-sudo chown -R 10001:65533 /cache/npm || die "Could not set npm permissions"
-sudo chown -R 1654:1654 /cache/nuget || die "Could not set nuget permissions"
-sudo chown -R 1654:1654 /cache/proxy || die "Could not set proxy permissions"
-sudo chown -R 998:998 /cache/downloads || die "Could not set cache permissions"
-sudo chown -R 998:998 /cache/dotnet || die "Could not set cache permissions"
-sudo chown -R 101:101 /cache/nginx || die "Could not set nginx cache permissions"
+info "Script dir: ${BASEDIR}"
+
+cd "${BASEDIR}" || die "Could not change to ${BASEDIR}"
+
+command -v git >/dev/null 2>&1 || die "git is required"
+command -v docker >/dev/null 2>&1 || die "docker is required"
+is_root || command -v sudo >/dev/null 2>&1 || die "sudo is required"
+
+REPO_OWNER="$(stat -c %U "${BASEDIR}/.git")" || die "Could not find the owner of ${BASEDIR}/.git"
+
+# --- Pull the checkout; a run that changed it re-runs itself once, so the
+# rest of the run is the new script.
+if [ "${DEVPKG_UPDATE_PULLED:-}" != "1" ]; then
+    info "Updating repo"
+    before="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+    repo_git pull --ff-only --quiet || die "Failed to pull latest changes"
+    after="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+
+    if [ "${before}" != "${after}" ]; then
+        info "Repo updated from ${before} to ${after}; re-running the new ./update"
+        exec env DEVPKG_UPDATE_PULLED=1 DEVPKG_UPDATE_CHANGED=1 "${SELF}" "$@"
+    fi
+fi
+
+# Fail before changing anything when the timer's minute is invalid.
+update_minute >/dev/null || exit 1
+
+ensure_cache_dirs
+ensure_env_file
+ensure_dh_params
+
+if [ "${DEVPKG_UPDATE_CHANGED:-}" = "1" ] || [ "${DEVPKG_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    remove_old_update_timer
+    configure_host
+fi
 
 export COMPOSE_BAKE=true
 
-if [ ! -f "$BASEDIR/certs/dh.pem" ]; then
-  info "Generating PFS"
-  openssl dhparam -out "$BASEDIR/certs/dh.pem" 4096
-fi
+# --- Bring the stack up to date: up -d recreates only the containers whose
+# image or config changed, and --remove-orphans removes containers of services
+# no longer in docker-compose.yml (the old devpkg-watchtower).
+info "Updating docker"
+as_root docker compose pull --quiet || die "Could not pull images"
+as_root docker compose up -d --remove-orphans || die "Could not start containers"
 
-info "Setting permissions on files mounted into containers"
-chmod a+rx "$BASEDIR/certs" || die "Could not set certs directory permissions"
-chmod a+r "$BASEDIR"/certs/* || die "Could not set certs file permissions"
-chmod a+r "$BASEDIR/cache.appsettings.json" || die "Could not set appsettings permissions"
-sudo chmod -R a+rX "$BASEDIR/npm/conf" || die "Could not set npm conf permissions"
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/downloads \
-  cache_downloads
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/dotnet \
-  cache_dotnet
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/proxy \
-  cache_proxy
-
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/nuget/api.nuget.local \
-  cache_api_nuget_org
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/nuget/funfair.nuget.local \
-  cache_funfair_release
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/nuget/funfair-prerelease.nuget.local \
-  cache_funfair_prerelease
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/npm/storage \
-  cache_npm_storage
-
-sudo docker volume create \
-  --opt type=none \
-  --opt o=bind \
-  --opt device=/cache/nginx \
-  cache_nginx
-
-sudo docker compose pull || die "Could not pull images"
-
-sudo docker compose up -d --remove-orphans || die "Could not start containers"
-
-"$BASEDIR/docker_prune_keep_latest" || die "Could not prune image cache"
+# Removes old tags (keeping latest and the highest version) and dangling images.
+"${BASEDIR}/docker_prune_keep_latest" || die "Could not prune image cache"
 
 case "$(hostname)" in
-  buildagent-*)
-    info "Skipping builder and system pruning on $(hostname)"
-    ;;
-  *)
-    sudo docker builder prune -a -f || die "Could not prune builder cache"
-    sudo docker system prune -a -f || die "Could not prune system"
-    ;;
+    buildagent-*)
+        info "Skipping builder and system pruning on $(hostname)"
+        ;;
+    *)
+        as_root docker builder prune -a -f >/dev/null || die "Could not prune builder cache"
+        as_root docker system prune -a -f >/dev/null || die "Could not prune system"
+        ;;
 esac
+
+# devpkg-firewall-sync.timer applies firewall changes this script pulled; start
+# it now after a pull that brought new commits, rather than at its next tick.
+if [ "${DEVPKG_UPDATE_CHANGED:-}" = "1" ] && [ -f "${SYSTEMD_DIR}/devpkg-firewall-sync.service" ]; then
+    as_root systemctl start --no-block devpkg-firewall-sync.service || die "Failed to start devpkg-firewall-sync.service"
+fi
+
+ensure_update_timer
+
+success "Update complete"
